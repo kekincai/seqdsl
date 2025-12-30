@@ -105,3 +105,20 @@ end
 - `examples/microservices.seqdsl` - 微服务调用
 - `examples/e-commerce.seqdsl` - 电商流程
 - `examples/large-demo.seqdsl` - 完整电商平台（400+ 行）
+
+## 演示文稿
+
+项目包含一个用 Racket Slideshow 编写的演示文稿，介绍 DSL 概念、Racket 语言和 SeqDSL 实现原理。
+
+```bash
+# 运行演示文稿
+slideshow slides/presentation.rkt
+```
+
+内容包括：
+- DSL 概念介绍
+- Racket 语言基础
+- Mermaid 痛点分析
+- SeqDSL 语法设计
+- 实现原理（解析器、状态机、宏展开）
+- Web 编辑器架构
