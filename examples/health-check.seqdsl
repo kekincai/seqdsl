@@ -1,0 +1,15 @@
+participants:
+monitor as "Monitor"
+gateway as "Gateway"
+
+def check(service):
+monitor -> service: GET /health
+service --> monitor: 200 OK
+end
+
+for svc in [user-api, order-api, payment-api]:
+call check(svc)
+end
+
+monitor -> gateway: update routes
+gateway --> monitor: confirmed

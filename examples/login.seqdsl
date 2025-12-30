@@ -1,0 +1,16 @@
+participants:
+user as "User"
+web as "Web Client"
+api as "API Server"
+db as "Database"
+
+def auth(username):
+web -> api: POST /login({username})
+api -> db: findUser({username})
+db --> api: user data
+api --> web: 200 OK + token
+end
+
+user -> web: input credentials
+call auth("alice")
+web --> user: login success

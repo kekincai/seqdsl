@@ -1,0 +1,13 @@
+# Racket compiled files
+compiled/
+*.zo
+*.dep
+
+# Editor
+*~
+\#*
+.DS_Store
+
+# Output
+*.mmd
+output/

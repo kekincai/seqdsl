@@ -1,0 +1,25 @@
+participants:
+client as "Client"
+gateway as "API Gateway"
+auth as "Auth Service"
+user as "User Service"
+cache as "Redis Cache"
+
+def authenticate(token):
+gateway -> auth: validate({token})
+auth -> cache: get session({token})
+cache --> auth: session data
+auth --> gateway: valid
+end
+
+def get_user(id):
+gateway -> user: GET /users/{id}
+user -> cache: get user({id})
+cache --> user: user data
+user --> gateway: user info
+end
+
+client -> gateway: request with token
+call authenticate("jwt-token-123")
+call get_user("user-456")
+gateway --> client: response

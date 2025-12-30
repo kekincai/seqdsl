@@ -1,0 +1,28 @@
+participants:
+customer as "Customer"
+web as "Web App"
+order as "Order Service"
+inventory as "Inventory"
+payment as "Payment"
+
+def check_stock(item):
+order -> inventory: check({item})
+inventory --> order: available
+end
+
+def pay(amount):
+order -> payment: charge({amount})
+payment --> order: success
+end
+
+customer -> web: place order
+web -> order: create order
+
+for item in [laptop, mouse, keyboard]:
+call check_stock(item)
+end
+
+call pay("2999")
+
+order --> web: order confirmed
+web --> customer: show confirmation
