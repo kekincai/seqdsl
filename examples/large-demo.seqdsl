@@ -1,0 +1,416 @@
+# ============================================================================
+# 电商平台完整订单流程
+# 包含：用户认证、商品浏览、购物车、下单、支付、物流、通知
+# ============================================================================
+
+participants:
+customer as "Customer"
+web as "Web App"
+gateway as "API Gateway"
+auth as "Auth Service"
+user as "User Service"
+product as "Product Service"
+cart as "Cart Service"
+inventory as "Inventory Service"
+order as "Order Service"
+payment as "Payment Service"
+shipping as "Shipping Service"
+notify as "Notification Service"
+cache as "Redis Cache"
+db as "Database"
+mq as "Message Queue"
+
+# ============================================================================
+# 通用片段定义
+# ============================================================================
+
+# 认证检查
+def check_auth(token):
+gateway -> auth: validate({token})
+auth -> cache: get session({token})
+cache --> auth: session data
+auth --> gateway: user_id
+end
+
+# 缓存查询模式
+def cache_aside(service, key):
+service -> cache: get({key})
+cache --> service: data or null
+service -> db: query({key})
+db --> service: data
+service -> cache: set({key})
+cache --> service: ok
+end
+
+# 发送通知
+def send_notification(user_id, type, content):
+notify -> mq: publish({type}, {user_id}, {content})
+mq --> notify: ack
+notify -> db: save notification({user_id}, {type})
+db --> notify: ok
+end
+
+# 库存检查
+def check_stock(product_id, quantity):
+order -> inventory: check({product_id}, {quantity})
+inventory -> cache: get stock({product_id})
+cache --> inventory: stock count
+inventory --> order: available
+end
+
+# 扣减库存
+def deduct_stock(product_id, quantity):
+order -> inventory: deduct({product_id}, {quantity})
+inventory -> db: update stock({product_id}, -{quantity})
+db --> inventory: ok
+inventory -> cache: invalidate({product_id})
+cache --> inventory: ok
+inventory --> order: success
+end
+
+# ============================================================================
+# 1. 用户登录流程
+# ============================================================================
+
+customer -> web: open app
+web -> gateway: GET /health
+gateway --> web: 200 OK
+
+customer -> web: click login
+web -> gateway: GET /oauth/providers
+gateway --> web: [google, github, email]
+
+customer -> web: input email & password
+web -> gateway: POST /auth/login
+gateway -> auth: authenticate(email, password)
+auth -> db: find user by email
+db --> auth: user record
+auth -> auth: verify password hash
+auth -> cache: create session
+cache --> auth: session_id
+auth -> db: update last_login
+db --> auth: ok
+auth --> gateway: token + refresh_token
+gateway --> web: 200 OK + tokens
+web --> customer: login success
+
+# ============================================================================
+# 2. 浏览商品流程
+# ============================================================================
+
+customer -> web: browse products
+web -> gateway: GET /products?category=electronics
+call check_auth("jwt-token-123")
+gateway -> product: list(category=electronics)
+product -> cache: get products:electronics
+cache --> product: cached list
+product --> gateway: product list
+gateway --> web: 200 OK + products
+web --> customer: show product grid
+
+customer -> web: click product
+web -> gateway: GET /products/12345
+gateway -> product: get(12345)
+call cache_aside(product, "product:12345")
+product --> gateway: product detail
+gateway --> web: 200 OK + detail
+web --> customer: show product page
+
+customer -> web: view reviews
+web -> gateway: GET /products/12345/reviews
+gateway -> product: get_reviews(12345)
+product -> db: query reviews
+db --> product: review list
+product --> gateway: reviews
+gateway --> web: 200 OK + reviews
+web --> customer: show reviews
+
+# ============================================================================
+# 3. 购物车流程
+# ============================================================================
+
+customer -> web: add to cart
+web -> gateway: POST /cart/items
+call check_auth("jwt-token-123")
+gateway -> cart: add_item(user_id, product_id, qty)
+cart -> product: get_price(product_id)
+product --> cart: price info
+cart -> inventory: check_availability(product_id, qty)
+inventory --> cart: available
+cart -> cache: update cart(user_id)
+cache --> cart: ok
+cart --> gateway: cart updated
+gateway --> web: 200 OK
+web --> customer: item added
+
+customer -> web: view cart
+web -> gateway: GET /cart
+call check_auth("jwt-token-123")
+gateway -> cart: get(user_id)
+cart -> cache: get cart(user_id)
+cache --> cart: cart data
+cart --> gateway: cart items
+gateway --> web: 200 OK + cart
+web --> customer: show cart
+
+customer -> web: update quantity
+web -> gateway: PUT /cart/items/1
+gateway -> cart: update_qty(item_id, new_qty)
+cart -> inventory: check_availability(product_id, new_qty)
+inventory --> cart: available
+cart -> cache: update cart(user_id)
+cache --> cart: ok
+cart --> gateway: updated
+gateway --> web: 200 OK
+web --> customer: cart updated
+
+customer -> web: remove item
+web -> gateway: DELETE /cart/items/2
+gateway -> cart: remove_item(item_id)
+cart -> cache: update cart(user_id)
+cache --> cart: ok
+cart --> gateway: removed
+gateway --> web: 200 OK
+web --> customer: item removed
+
+# ============================================================================
+# 4. 下单流程
+# ============================================================================
+
+customer -> web: proceed to checkout
+web -> gateway: POST /orders/checkout
+call check_auth("jwt-token-123")
+gateway -> order: create_checkout(user_id)
+order -> cart: get(user_id)
+cart --> order: cart items
+order -> user: get_addresses(user_id)
+user --> order: address list
+order -> shipping: get_methods(address)
+shipping --> order: shipping options
+order --> gateway: checkout info
+gateway --> web: 200 OK + checkout
+web --> customer: show checkout page
+
+customer -> web: select address & shipping
+web -> gateway: PUT /orders/checkout
+gateway -> order: update_checkout(address_id, shipping_method)
+order -> shipping: calculate_cost(address, method, items)
+shipping --> order: shipping cost
+order --> gateway: updated total
+gateway --> web: 200 OK
+web --> customer: show updated total
+
+customer -> web: apply coupon
+web -> gateway: POST /orders/checkout/coupon
+gateway -> order: apply_coupon(code)
+order -> db: validate coupon(code)
+db --> order: coupon info
+order -> order: calculate discount
+order --> gateway: discounted total
+gateway --> web: 200 OK
+web --> customer: discount applied
+
+customer -> web: place order
+web -> gateway: POST /orders
+call check_auth("jwt-token-123")
+gateway -> order: create(user_id, checkout_data)
+
+# 库存检查
+for item in [item1, item2, item3]:
+call check_stock(item, 1)
+end
+
+order -> db: begin transaction
+db --> order: tx started
+
+# 创建订单
+order -> db: insert order
+db --> order: order_id
+order -> db: insert order_items
+db --> order: ok
+
+# 扣减库存
+for item in [item1, item2, item3]:
+call deduct_stock(item, 1)
+end
+
+# 清空购物车
+order -> cart: clear(user_id)
+cart -> cache: delete cart(user_id)
+cache --> cart: ok
+cart --> order: cleared
+
+order -> db: commit transaction
+db --> order: committed
+
+order -> mq: publish order.created
+mq --> order: ack
+
+order --> gateway: order created
+gateway --> web: 201 Created + order_id
+web --> customer: order placed
+
+# ============================================================================
+# 5. 支付流程
+# ============================================================================
+
+customer -> web: select payment method
+web -> gateway: GET /payments/methods
+gateway -> payment: get_methods(user_id)
+payment -> db: get saved cards
+db --> payment: card list
+payment --> gateway: payment methods
+gateway --> web: 200 OK
+web --> customer: show payment options
+
+customer -> web: pay with card
+web -> gateway: POST /payments
+call check_auth("jwt-token-123")
+gateway -> payment: process(order_id, card_id)
+payment -> order: get(order_id)
+order --> payment: order info
+payment -> payment: validate amount
+payment -> db: create payment record
+db --> payment: payment_id
+payment -> payment: call payment gateway API
+payment -> payment: 3D Secure check
+payment --> gateway: redirect to 3DS
+gateway --> web: 302 Redirect
+web --> customer: 3DS verification
+
+customer -> web: complete 3DS
+web -> gateway: POST /payments/callback
+gateway -> payment: verify_3ds(callback_data)
+payment -> payment: validate signature
+payment -> db: update payment status
+db --> payment: ok
+payment -> order: update_status(paid)
+order -> db: update order status
+db --> order: ok
+order -> mq: publish order.paid
+mq --> order: ack
+payment --> gateway: payment success
+gateway --> web: 200 OK
+web --> customer: payment complete
+
+# 发送支付成功通知
+call send_notification("user123", "payment", "Payment successful")
+
+# ============================================================================
+# 6. 物流流程
+# ============================================================================
+
+# 订单处理（后台）
+mq -> shipping: consume order.paid
+shipping -> order: get(order_id)
+order --> shipping: order details
+shipping -> db: create shipment
+db --> shipping: shipment_id
+shipping -> shipping: assign carrier
+shipping -> db: update shipment
+db --> shipping: ok
+shipping -> mq: publish shipment.created
+mq --> shipping: ack
+
+# 发送发货通知
+call send_notification("user123", "shipping", "Order shipped")
+
+# 客户查询物流
+customer -> web: track order
+web -> gateway: GET /orders/12345/tracking
+call check_auth("jwt-token-123")
+gateway -> shipping: get_tracking(order_id)
+shipping -> db: get shipment
+db --> shipping: shipment info
+shipping -> shipping: call carrier API
+shipping --> gateway: tracking info
+gateway --> web: 200 OK + tracking
+web --> customer: show tracking
+
+# 物流状态更新（webhook）
+shipping -> gateway: POST /webhooks/carrier
+gateway -> shipping: update_status(tracking_no, status)
+shipping -> db: update shipment status
+db --> shipping: ok
+shipping -> mq: publish shipment.updated
+mq --> shipping: ack
+
+# 发送物流更新通知
+call send_notification("user123", "shipping", "Package in transit")
+
+# 签收
+shipping -> gateway: POST /webhooks/carrier
+gateway -> shipping: update_status(tracking_no, delivered)
+shipping -> db: update shipment status
+db --> shipping: ok
+shipping -> order: update_status(delivered)
+order -> db: update order status
+db --> order: ok
+shipping -> mq: publish order.delivered
+mq --> shipping: ack
+
+# 发送签收通知
+call send_notification("user123", "delivery", "Package delivered")
+
+# ============================================================================
+# 7. 售后流程
+# ============================================================================
+
+customer -> web: request refund
+web -> gateway: POST /orders/12345/refund
+call check_auth("jwt-token-123")
+gateway -> order: create_refund(order_id, reason)
+order -> db: create refund request
+db --> order: refund_id
+order -> mq: publish refund.requested
+mq --> order: ack
+order --> gateway: refund requested
+gateway --> web: 200 OK
+web --> customer: refund submitted
+
+# 退款处理（后台）
+mq -> payment: consume refund.requested
+payment -> order: get_refund(refund_id)
+order --> payment: refund info
+payment -> payment: process refund via gateway
+payment -> db: update refund status
+db --> payment: ok
+payment -> order: update_refund_status(approved)
+order -> db: update refund
+db --> order: ok
+
+# 恢复库存
+for item in [item1, item2]:
+order -> inventory: restore(item, 1)
+inventory -> db: update stock(item, +1)
+db --> inventory: ok
+inventory -> cache: invalidate(item)
+cache --> inventory: ok
+inventory --> order: restored
+end
+
+payment -> mq: publish refund.completed
+mq --> payment: ack
+
+# 发送退款通知
+call send_notification("user123", "refund", "Refund processed")
+
+# ============================================================================
+# 8. 数据分析流程
+# ============================================================================
+
+mq -> gateway: consume order.created
+gateway -> db: insert analytics event
+db --> gateway: ok
+
+mq -> gateway: consume order.paid
+gateway -> db: update conversion metrics
+db --> gateway: ok
+
+mq -> gateway: consume order.delivered
+gateway -> db: update fulfillment metrics
+db --> gateway: ok
+
+# ============================================================================
+# 完成
+# ============================================================================
